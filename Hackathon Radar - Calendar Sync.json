@@ -1,0 +1,196 @@
+{
+  "name": "Hackathon Radar - Calendar Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "eab4930d-ae62-4e70-9e18-c07162defe96",
+      "name": "Daily 9 AM scan",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://devpost.com/api/hackathons?status%5B%5D=upcoming&status%5B%5D=open&order_by=deadline&per_page=50",
+        "options": {}
+      },
+      "id": "13452901-e91e-41c2-8830-3d69a2b6ca2f",
+      "name": "Fetch open hackathons (Devpost)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Scores Devpost hackathons and turns each good match into calendar entries\n// (event start + submission deadline) as all-day events.\nconst profile = {\n  skills: [\"python\", \"sql\", \"machine learning\", \"data science\", \"power bi\", \"data analytics\", \"artificial intelligence\"],\n  interests: [\"ai\", \"machine learning\", \"data science\", \"analytics\", \"data\", \"ml\"],\n  preferredLocations: [\"online\", \"india\", \"delhi\", \"gurugram\", \"gurgaon\", \"chandigarh\", \"haryana\"],\n  minimumScore: 40,\n  maxHackathons: 10\n};\n\nconst MONTHS = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };\nconst pad = (n) => String(n).padStart(2, \"0\");\nconst iso = (d) => d.getUTCFullYear() + \"-\" + pad(d.getUTCMonth() + 1) + \"-\" + pad(d.getUTCDate());\nconst addDay = (s) => { const d = new Date(s + \"T00:00:00Z\"); d.setUTCDate(d.getUTCDate() + 1); return iso(d); };\n\n// \"Nov 19 - 27, 2026\" | \"Oct 30 - Dec 04, 2026\" | \"Dec 28, 2026 - Jan 05, 2027\"\nfunction parseRange(text) {\n  const parts = String(text || \"\").split(/\\s+-\\s+/);\n  if (parts.length !== 2) return null;\n  const left = parts[0].match(/^([A-Za-z]{3})[a-z]*\\s+(\\d{1,2})(?:,\\s*(\\d{4}))?$/);\n  const right = parts[1].match(/^(?:([A-Za-z]{3})[a-z]*\\s+)?(\\d{1,2})(?:,\\s*(\\d{4}))?$/);\n  if (!left || !right) return null;\n  const lm = MONTHS[left[1].toLowerCase()];\n  const rm = right[1] ? MONTHS[right[1].toLowerCase()] : lm;\n  if (lm === undefined || rm === undefined) return null;\n  const ry = Number(right[3]);\n  if (!ry) return null;\n  const ly = left[3] ? Number(left[3]) : (lm > rm ? ry - 1 : ry);\n  return {\n    start: iso(new Date(Date.UTC(ly, lm, Number(left[2])))),\n    end: iso(new Date(Date.UTC(ry, rm, Number(right[2]))))\n  };\n}\n\nconst today = new Date().toISOString().slice(0, 10);\nconst picked = [];\nconst seen = new Set();\n\nfor (const item of $input.all()) {\n  const list = Array.isArray(item.json.hackathons) ? item.json.hackathons : [];\n  for (const h of list) {\n    const link = h.url || \"\";\n    if (!link || seen.has(link) || h.invite_only) continue;\n    seen.add(link);\n    const range = parseRange(h.submission_period_dates);\n    if (!range || range.end < today) continue;\n\n    const themes = (h.themes || []).map(t => t.name);\n    const location = (h.displayed_location && h.displayed_location.location) || \"\";\n    const text = (h.title + \" \" + themes.join(\" \") + \" \" + location).toLowerCase();\n    let score = 10;\n    for (const t of profile.interests) if (new RegExp(\"\\\\b\" + t + \"\\\\b\").test(text)) score += 12;\n    for (const t of profile.skills) if (text.includes(t)) score += 8;\n    if (themes.some(t => /beginner/i.test(t))) score += 5;\n    if (profile.preferredLocations.some(l => location.toLowerCase().includes(l))) score += 10;\n    score = Math.min(score, 100);\n    if (score < profile.minimumScore) continue;\n    picked.push({ h, link, range, score, themes, location });\n  }\n}\n\npicked.sort((a, b) => b.score - a.score);\nconst out = [];\nfor (const p of picked.slice(0, profile.maxHackathons)) {\n  const base = {\n    title: String(p.h.title).trim(),\n    link: p.link,\n    matchScore: p.score,\n    themes: p.themes.join(\", \"),\n    location: p.location,\n    organizer: p.h.organization_name || \"\"\n  };\n  const description = \"Match score: \" + p.score + \"/100\\nThemes: \" + base.themes + \"\\nOrganizer: \" + base.organizer + \"\\nRegister / submit: \" + p.link;\n  if (p.range.start >= today) {\n    out.push({ json: { ...base, kind: \"start\", uid: p.link + \"#start\", eventTitle: \"Hackathon starts: \" + base.title,\n      startDate: p.range.start, endDate: addDay(p.range.start), description } });\n  }\n  out.push({ json: { ...base, kind: \"deadline\", uid: p.link + \"#deadline\", eventTitle: \"Hackathon DEADLINE: \" + base.title,\n    startDate: p.range.end, endDate: addDay(p.range.end), description } });\n}\nreturn out;"
+      },
+      "id": "d8b37f69-4c75-4d14-83a9-f6b63c4fe7b8",
+      "name": "Prepare calendar entries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "dedupeValue": "={{ $json.uid + \"|v3\" }}",
+        "options": {
+          "scope": "workflow"
+        }
+      },
+      "id": "1d869685-5c15-4b66-997d-bb03cdf3eb7f",
+      "name": "Skip already added",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "mode": "list",
+          "value": "chahalsunidhi@gmail.com",
+          "cachedResultName": "chahalsunidhi@gmail.com"
+        },
+        "start": "={{ $json.startDate }}",
+        "end": "={{ $json.endDate }}",
+        "additionalFields": {
+          "allday": "yes",
+          "description": "={{ $json.description }}",
+          "location": "={{ $json.location }}",
+          "summary": "={{ $json.eventTitle }}"
+        }
+      },
+      "id": "57dd588b-d0fe-4df0-9ffc-4f53c28dbd8a",
+      "name": "Add to Google Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [
+        896,
+        0
+      ],
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "OS5vj2m8FRhZlQAd",
+          "name": "Google Calendar account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "2041688186",
+        "text": "={{ \"Hackathon Radar added \" + $input.all().length + \" calendar events:\\n\\n\" + $input.all().map(i => \"- \" + i.json.summary).join(\"\\n\") }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "3f70160c-f8b5-4b01-9072-cc34a7d94fc3",
+      "name": "Telegram summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1120,
+        0
+      ],
+      "executeOnce": true,
+      "webhookId": "1eea1c7f-8270-45d0-bc58-f7ca58bb28a3",
+      "credentials": {
+        "telegramApi": {
+          "id": "66151dXbKtHj61ZI",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily 9 AM scan": {
+      "main": [
+        [
+          {
+            "node": "Fetch open hackathons (Devpost)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch open hackathons (Devpost)": {
+      "main": [
+        [
+          {
+            "node": "Prepare calendar entries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare calendar entries": {
+      "main": [
+        [
+          {
+            "node": "Skip already added",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip already added": {
+      "main": [
+        [
+          {
+            "node": "Add to Google Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add to Google Calendar": {
+      "main": [
+        [
+          {
+            "node": "Telegram summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Asia/Calcutta"
+  },
+  "versionId": "7985b8c4-d623-4c5f-8fd2-2830936e0e43",
+  "meta": {
+    "instanceId": "b502b669a6984aabde34de0344863d96709a5825f5d2dff498be54d4c6edf0b3"
+  },
+  "nodeGroups": [],
+  "id": "pge5CHkBX3YqWkxw",
+  "tags": []
+}
